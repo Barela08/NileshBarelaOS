@@ -1,0 +1,6 @@
+{
+  "name": "Nilesh OS — Adaptive Portfolio",
+  "description": "Device-adaptive operating system portfolio for Nilesh Barela, Developer and Founder of HackifyPro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
