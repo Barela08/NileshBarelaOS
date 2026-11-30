@@ -32,7 +32,8 @@ function loadPreferences(): ThemePreferences {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFERENCES;
     const parsed = JSON.parse(raw) as Partial<ThemePreferences>;
-    return { ...DEFAULT_PREFERENCES, ...parsed };
+    // Always default to automatic device detection on fresh page load
+    return { ...DEFAULT_PREFERENCES, ...parsed, experienceOverride: 'auto' };
   } catch {
     return DEFAULT_PREFERENCES;
   }
@@ -174,15 +175,75 @@ export const OSProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   }, [trashItems]);
 
   useEffect(() => {
-    const refreshPlatform = () => {
-      setPlatform(getPlatformSnapshot(preferences.experienceOverride));
+    const getSignalFingerprint = () => {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const plat = typeof navigator !== 'undefined' ? navigator.platform : '';
+      const touch = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+      const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+      const noHover = window.matchMedia?.('(hover: none)').matches ?? false;
+      return `${ua}|${plat}|${touch}|${window.innerWidth}x${window.innerHeight}|${coarse}|${noHover}|${preferences.experienceOverride}`;
     };
+
+    let lastFingerprint = '';
+
+    const refreshPlatform = () => {
+      const next = getPlatformSnapshot(preferences.experienceOverride);
+      setPlatform((prev) => {
+        const unchanged =
+          prev.detectedPlatform === next.detectedPlatform &&
+          prev.activePlatform === next.activePlatform &&
+          prev.tabletBrand === next.tabletBrand &&
+          prev.isMobileViewport === next.isMobileViewport &&
+          prev.isTabletViewport === next.isTabletViewport &&
+          prev.isTouchDevice === next.isTouchDevice &&
+          prev.viewportWidth === next.viewportWidth &&
+          prev.viewportHeight === next.viewportHeight &&
+          prev.orientation === next.orientation &&
+          prev.userAgentSummary === next.userAgentSummary;
+        if (unchanged) return prev;
+
+        if (prev.isMobileViewport && !next.isMobileViewport) {
+          setBootPhase((phase) => (phase === 'locked' ? 'unlocked' : phase));
+        }
+        return next;
+      });
+      lastFingerprint = getSignalFingerprint();
+    };
+
     refreshPlatform();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshPlatform();
+      }
+    };
+
     window.addEventListener('resize', refreshPlatform);
     window.addEventListener('orientationchange', refreshPlatform);
+    window.addEventListener('focus', refreshPlatform);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const coarseQuery = window.matchMedia?.('(pointer: coarse)');
+    const hoverQuery = window.matchMedia?.('(hover: none)');
+    coarseQuery?.addEventListener?.('change', refreshPlatform);
+    hoverQuery?.addEventListener?.('change', refreshPlatform);
+
+    // DevTools Device Toolbar can mutate navigator.userAgent / maxTouchPoints / pointer without firing resize
+    const pollId = window.setInterval(() => {
+      const fp = getSignalFingerprint();
+      if (fp !== lastFingerprint) {
+        refreshPlatform();
+      }
+    }, 400);
+
     return () => {
       window.removeEventListener('resize', refreshPlatform);
       window.removeEventListener('orientationchange', refreshPlatform);
+      window.removeEventListener('focus', refreshPlatform);
+      document.removeEventListener('visibilitychange', onVisibility);
+      coarseQuery?.removeEventListener?.('change', refreshPlatform);
+      hoverQuery?.removeEventListener?.('change', refreshPlatform);
+      window.clearInterval(pollId);
     };
   }, [preferences.experienceOverride]);
 

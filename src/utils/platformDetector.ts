@@ -25,7 +25,8 @@ export function detectHardwarePlatform(): { platform: OSPlatform; tabletBrand: T
 
   const ua = navigator.userAgent || '';
   const uaData = (navigator as Navigator & { userAgentData?: NavigatorUAData }).userAgentData;
-  const navPlatform = uaData?.platform || navigator.platform || '';
+  const rawNavPlatform = navigator.platform || '';
+  const uaDataPlatform = uaData?.platform || '';
   const maxTouchPoints = navigator.maxTouchPoints || 0;
 
   const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
@@ -38,56 +39,73 @@ export function detectHardwarePlatform(): { platform: OSPlatform; tabletBrand: T
   const vh = window.innerHeight;
   const minViewport = Math.min(vw, vh);
 
-  // 1. Detect iPhone / iPod specifically via UA (not width alone)
+  // 1. iPhone / iPod (via UA, regardless of portrait/landscape width)
   if (/iPhone|iPod/i.test(ua)) {
     return { platform: 'ios', tabletBrand: 'ipad' };
   }
 
-  // 2. Detect iPad (explicit iPad UA or iPadOS reporting MacIntel with touch points)
+  // 2. iPad (explicit iPad UA or iPadOS reporting MacIntel with multi-touch, excluding Windows touch laptops)
   const isIPad =
     /iPad/i.test(ua) ||
-    ((/Mac/i.test(navPlatform) || /Macintosh/i.test(ua)) && maxTouchPoints > 1);
+    (!/Windows/i.test(ua) &&
+      (/Macintosh/i.test(ua) || /MacIntel/i.test(rawNavPlatform)) &&
+      maxTouchPoints > 1);
   if (isIPad) {
     return { platform: 'tablet', tabletBrand: 'ipad' };
   }
 
-  // 3. Detect Android (distinguish Android Phone vs Android Tablet using UA + touch + screen dimensions)
-  if (/Android/i.test(ua) || /Android/i.test(navPlatform)) {
+  // 3. Android (distinguish Android Phone vs Android Tablet)
+  if (/Android/i.test(ua) || /Android/i.test(rawNavPlatform) || /Android/i.test(uaDataPlatform)) {
     const explicitlyMobile = /Mobile/i.test(ua) || uaData?.mobile === true;
-    const isTabletSize = !explicitlyMobile || minScreenDim >= 600 || minViewport >= 600;
-    if (!explicitlyMobile && isTabletSize) {
-      return { platform: 'tablet', tabletBrand: 'android' };
-    }
-    if (minScreenDim >= 680 && !explicitlyMobile) {
+    const isTabletSize = !explicitlyMobile && (minScreenDim >= 600 || minViewport >= 600);
+    if (isTabletSize) {
       return { platform: 'tablet', tabletBrand: 'android' };
     }
     return { platform: 'android', tabletBrand: 'android' };
   }
 
-  // 4. Other touch-first mobile devices (do not rely on width alone)
+  // 4. Other explicit mobile devices
   const isTouchCapable = maxTouchPoints > 0 || 'ontouchstart' in window;
-  if (/Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua) || (uaData?.mobile === true)) {
+  if (/Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua) || uaData?.mobile === true) {
     return { platform: 'universal-mobile', tabletBrand: 'generic' };
   }
 
-  // 5. macOS Desktop / MacBook (fine pointer / non-touch Mac)
-  if (/Mac|Darwin/i.test(navPlatform) || /Macintosh|Mac OS X/i.test(ua)) {
-    return { platform: 'macos', tabletBrand: 'generic' };
+  // 5. Coarse-pointer touch emulation (e.g. tablet or mobile device emulation in browser DevTools)
+  if (isCoarsePointer && hasNoHover) {
+    if (minViewport >= 600 && vw <= 1366) {
+      return { platform: 'tablet', tabletBrand: 'generic' };
+    }
+    if (minViewport < 600) {
+      return { platform: 'universal-mobile', tabletBrand: 'generic' };
+    }
   }
 
-  // 6. Windows Desktop / Laptop (including touchscreen Windows laptops)
-  if (/Win/i.test(navPlatform) || /Windows/i.test(ua)) {
+  // 6. Explicit User-Agent check for macOS vs Windows (takes priority over cached uaData.platform in DevTools emulation)
+  if (/Macintosh|Mac OS X/i.test(ua)) {
+    return { platform: 'macos', tabletBrand: 'generic' };
+  }
+  if (/Windows/i.test(ua)) {
     return { platform: 'windows', tabletBrand: 'generic' };
   }
 
-  // 7. Generic Tablet detection (touch device with coarse pointer & tablet dimensions)
-  if (isTouchCapable && (isCoarsePointer || hasNoHover) && minViewport >= 600 && vw < 1280) {
+  // 7. Navigator platform / Client Hints fallback when UA omits desktop OS
+  const fallbackPlatform = rawNavPlatform || uaDataPlatform;
+  if (/Mac|Darwin/i.test(fallbackPlatform)) {
+    return { platform: 'macos', tabletBrand: 'generic' };
+  }
+  if (/Win/i.test(fallbackPlatform)) {
+    return { platform: 'windows', tabletBrand: 'generic' };
+  }
+
+  // 8. Fallback for other touch tablets/phones if OS unknown
+  if (isTouchCapable && minViewport >= 600 && vw <= 1366) {
     return { platform: 'tablet', tabletBrand: 'generic' };
   }
-  if (isTouchCapable && isCoarsePointer && minViewport < 600) {
+  if (isTouchCapable && minViewport < 600) {
     return { platform: 'universal-mobile', tabletBrand: 'generic' };
   }
 
+  // Default desktop fallback: Windows-inspired interface
   return { platform: 'windows', tabletBrand: 'generic' };
 }
 
@@ -99,10 +117,10 @@ export function getPlatformSnapshot(override: ExperienceOverride = 'auto'): Plat
 
   let activePlatform: OSPlatform = override === 'auto' ? hardware.platform : override;
 
-  // If a desktop user narrows browser window below 640px in Auto mode, avoid squishing a full desktop
+  // Responsive fallback when a desktop browser window is shrunk to phone width
   if (
     override === 'auto' &&
-    width < 640 &&
+    width < 700 &&
     (hardware.platform === 'windows' || hardware.platform === 'macos')
   ) {
     activePlatform = 'universal-mobile';
